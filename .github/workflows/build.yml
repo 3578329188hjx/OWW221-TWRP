@@ -157,8 +157,8 @@ jobs:
           cd twrp
           IMG=out/target/product/OWW221/recovery.img
           ls -l "$IMG"
-          AVBTOOL=external/avb/avbtool
-          [ -x "$AVBTOOL" ] || AVBTOOL="python3 external/avb/avbtool"
+          AVBTOOL=out/host/linux-x86/bin/avbtool
+          test -x "$AVBTOOL"
           $AVBTOOL info_image --image "$IMG" | head -20
           $AVBTOOL verify_image --image "$IMG"
 
