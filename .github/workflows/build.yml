@@ -152,6 +152,16 @@ jobs:
           grep -n "keystore\|keymaster\|qseecom\|gatekeeper\|enforce" "$R/init.recovery.qcom.rc" | head -40 || true
           if [ -n "$MISSING" ]; then echo "!! 缺件:$MISSING"; exit 1; fi
 
+      - name: Verify AVB footer on recovery.img
+        run: |
+          cd twrp
+          IMG=out/target/product/OWW221/recovery.img
+          ls -l "$IMG"
+          AVBTOOL=external/avb/avbtool
+          [ -x "$AVBTOOL" ] || AVBTOOL="python3 external/avb/avbtool"
+          $AVBTOOL info_image --image "$IMG" | head -20
+          $AVBTOOL verify_image --image "$IMG"
+
       - name: Upload flashable image
         uses: actions/upload-artifact@v4
         with:

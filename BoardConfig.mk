@@ -105,7 +105,22 @@ TARGET_RECOVERY_FSTAB := $(DEVICE_PATH)/recovery/root/system/etc/recovery.fstab
 TARGET_RECOVERY_DEVICE_DIRS += $(DEVICE_PATH)
 
 # ---------------------------------------------------------------------------
-# AVB（保持与原镜像一致；解锁状态下不校验）
+# AVB（2026-12-23 更正：设备是 locked / green，不是"解锁不校验"）
+#
+# 主 vbmeta 的描述符里没有 recovery，但 recovery 分区自带一套独立的 AVB：
+#   footer "AVBf" @ 67108800 → vbmeta @ 26537984（2240 B）
+#   Hash descriptor name=recovery image_size=26537984
+#   salt 3e0f6c141215fc81e086a501720f39bfdbd67a9133270854d5a908bc00b321e6
+#   digest 89a5c3dc5184712b7f61d68e4ef23833ba64323b9a2972e6a89c0ee8428206b6
+#   Algorithm SHA256_RSA4096, Rollback Index 1, Rollback Index Location 0,
+#   Public key sha1 2597c218… = AOSP testkey_rsa4096
+# ABL（LinuxLoader）的 libavb 支持从 footer 加载 vbmeta（"Loading vbmeta struct in
+# footer from partition"），对 recovery 分区单独校验；AOSP build/make 也注明
+# "The recovery partition in non-A/B devices should be verified separately."
+# 所以 TWRP 产出的 recovery.img 必须带 AVB hash footer，下面值与原件一致：
+#   avbtool add_hash_footer --partition_name recovery --partition_size 67108864
+#     --algorithm SHA256_RSA4096 --key testkey_rsa4096.pem --rollback_index 1
+# BOARD_AVB_ENABLE=true 时 build/make 的 recoveryimage 规则会自动做 add_hash_footer。
 # ---------------------------------------------------------------------------
 BOARD_AVB_ENABLE := true
 # BOARD_AVB_MAKE_VBMETA_IMAGE_ARGS += --flags 3
