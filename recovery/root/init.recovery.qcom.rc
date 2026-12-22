@@ -1,0 +1,188 @@
+# OPPO Watch (OWW221) - recovery init 扩展
+# TWRP 的 init.rc 会 import /init.recovery.${ro.hardware}.rc，本机 ro.hardware=qcom。
+#
+# 这里只做两件事：
+#   1. 建 /dev/block/bootdevice 和 /dev/block/by-name 两个链接
+#      - bootdevice 是 stock 的写法，twrp.fstab 里物理分区全走它
+#      - by-name 是 fastbootd 找 super 用的（AOSP fastbootd 硬编码 /dev/block/by-name/super）
+#      这两个链接缺失就是“所有分区都挂不上 / fastbootd 也不正常”的根因。
+#   2. 兜底设置 sys.usb.controller（本机 ABL 不传 androidboot.usbcontroller）
+
+on early-init
+    # 越早越好：hwservicemanager 在 on init 阶段就可能起来，enforcing 下打不开
+    # /dev/binder 直接自杀，接着任何 HIDL getService() 都会 CHECK 失败 -> SIGABRT。
+    write /sys/fs/selinux/enforce 0
+
+on init
+    # SELinux 关到 permissive：Enforcing 下 /system/bin/hwservicemanager 打不开
+    # /dev/binder 就自杀（Binder driver could not be opened），随后任何 HIDL
+    # getService() 都会 CHECK 失败 SIGABRT，init 每 ~5 秒重拉 recovery = 闪屏。
+    # TWRP 本身不依赖 SELinux 策略，permissive 只影响日志噪音。
+    write /sys/fs/selinux/enforce 0
+
+    write /sys/class/backlight/panel0-backlight/brightness 200
+    setprop sys.usb.configfs 1
+
+    # binderfs 符号链接（hwservicemanager / keymaster HAL 依赖）
+    symlink /dev/binderfs/binder /dev/binder
+    symlink /dev/binderfs/hwbinder /dev/hwbinder
+    symlink /dev/binderfs/vndbinder /dev/vndbinder
+
+    # 关键：ABL 不传 androidboot.usbcontroller（abl 里没有这个 cmdline 项），
+    # ro.boot.usbcontroller 为空 -> 下面那个 property 触发器不会跑 -> sys.usb.controller 空，
+    # TWRP 的 "write UDC ${sys.usb.controller}" 全部失败，USB 整条链路起不来。
+    # DT 里 USB 控制器是 dwc3@4e00000，configfs 的 UDC 名就是 4e00000.dwc3。
+    setprop sys.usb.controller 4e00000.dwc3
+
+    # git 在 Windows 上经常丢可执行位，这里兜底
+    chmod 0755 /system/bin/rebootedl.sh
+
+on property:ro.boot.usbcontroller=*
+    setprop sys.usb.controller ${ro.boot.usbcontroller}
+    write /sys/class/udc/${ro.boot.usbcontroller}/device/../mode peripheral
+
+on fs
+    # UFS 控制器 -> bootdevice / by-name
+    wait /dev/block/platform/soc/${ro.boot.bootdevice}
+    symlink /dev/block/platform/soc/${ro.boot.bootdevice} /dev/block/bootdevice
+    symlink /dev/block/platform/soc/${ro.boot.bootdevice}/by-name /dev/block/by-name
+
+on fs
+    # keystore 的数据目录：/data 还没解密，所以放 /tmp（/tmp 在 on init 已 mount 成 tmpfs，
+    # on fs 在 late-init 之后，一定晚于它）。缺这个目录 keystore 直接起不来，
+    # TWRP 那边就是 "Waiting for keystore service... 50" 一路重试。
+    mkdir /tmp/misc 0771 system system
+    mkdir /tmp/misc/keystore 0770 system system
+
+    # /dev/qseecom、/dev/ion 的权限：Android 里是 system:drmrpc 0660 / system:system，
+    # TWRP 的 ueventd 建成 root:root 0600，vendor HAL 以 system 跑就会 EACCES。
+    chown system drmrpc /dev/qseecom
+    chmod 0660 /dev/qseecom
+    chown system system /dev/ion
+    chmod 0660 /dev/ion
+
+on fs
+    # TWRP 一进 Setup_Data_Partition 就会碰 FBE（比 on boot 更早），这时如果
+    # qseecomd / keymaster 还没起来，getService() 拿到空，日志里就是"HAL 通讯不上"。
+    # 所以在 on fs 里就先拉一遍；on boot 里再 start 一次是幂等的（已在跑就不动）。
+    start vendor.qseecomd
+    start qseecom-service
+    start vendor.keymaster-4-1
+    start gatekeeper-1-0
+
+# ---------------------------------------------------------------------------
+# crypto HAL 服务（2026-12-17 夜，分支 crypto-4.1：随解密一起恢复）
+#
+# 不 import vendor rc：qseecomd.rc 里有 "wait /dev/qseecom"，在 on init 阶段
+# 可能阻塞 init。这里自己定义同名服务，统一在 on boot 启。
+#
+# 顺序：qseecomd -> qseecom-service -> keymaster@4.1 -> gatekeeper@1.0
+# 每个都用 /system/bin/start-hal.sh 包一层，把 stdout/stderr 落到 /tmp/*.log，
+# 这样即使 adb 起不来，twrp-log-saver 也能把它们带回 userdata 取证。
+# ---------------------------------------------------------------------------
+service vendor.qseecomd /system/bin/sh /system/bin/start-hal.sh /tmp/qseecomd.log /vendor/bin/qseecomd
+    class core
+    user root
+    group root drmrpc
+    disabled
+
+service qseecom-service /system/bin/sh /system/bin/start-hal.sh /tmp/qseecom-service.log /vendor/bin/hw/vendor.qti.hardware.qseecom@1.0-service
+    class hal
+    user system
+    group system drmrpc
+    disabled
+
+# 关键：跑 start-keymaster.sh 而不是直接跑 HAL —— 脚本会等 /dev/qseecom 与
+# qseecom-service 就绪再 exec，避免 TEE 还没起来 keymaster 就初始化失败。
+# 用 oneshot：万一崩了不要让 init 一直重拉（那正是上一版闪屏的来源）。
+service vendor.keymaster-4-1 /system/bin/sh /system/bin/start-keymaster.sh
+    class early_hal
+    user root
+    group root drmrpc
+    oneshot
+    disabled
+
+service gatekeeper-1-0 /system/bin/sh /system/bin/start-hal.sh /tmp/gatekeeper.log /vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti
+    class early_hal
+    user system
+    group system drmrpc
+    disabled
+
+# keystore / keystore_auth 由 TWRP 自己按需 ctl.start（crypto/fscrypt/Decrypt.cpp），
+# 所以这里必须 disabled。数据目录给 /tmp/misc/keystore，因为 /data 还没解密。
+service keystore /system/bin/keystore /tmp/misc/keystore
+    class core
+    user root
+    group root drmrpc readproc
+    disabled
+
+service keystore_auth /system/bin/keystore_auth
+    class core
+    user system
+    group root
+    oneshot
+    disabled
+
+on boot
+    chmod 0755 /system/bin/rebootedl.sh
+    chmod 0755 /system/bin/postrecoveryboot.sh
+    chmod 0755 /system/bin/twrp-crypto-check.sh
+    chmod 0755 /system/bin/start-hal.sh
+    chmod 0755 /system/bin/start-keymaster.sh
+    chmod 0755 /system/bin/fix-bcb.sh
+    chmod 0755 /system/bin/rebootsystem.sh
+    chmod 0755 /vendor/bin/qseecomd
+    chmod 0755 /vendor/bin/hw/android.hardware.keymaster@4.1-service-qti
+    chmod 0755 /vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti
+    chmod 0755 /vendor/bin/hw/vendor.qti.hardware.qseecom@1.0-service
+
+    # 开机先清一次 BCB：万一上次没清干净（ABL 读到 boot-recovery 就一直进
+    # recovery），这一步能把它挽救回来，之后 Reboot → System 才出得去。
+    exec /system/bin/sh /system/bin/fix-bcb.sh
+
+    start vendor.qseecomd
+    start qseecom-service
+    start vendor.keymaster-4-1
+    start gatekeeper-1-0
+
+# ---------------------------------------------------------------------------
+# 自救日志：TWRP 里 adb 起不来时，把 log 刷到 userdata，Android 侧 adb 取回
+#   su -c 'cat /data/local/tmp/twrp-recovery.log' > twrp.log
+# ---------------------------------------------------------------------------
+service twrp-log-saver /system/bin/sh /system/bin/twrp-log-saver.sh
+    class core
+    user root
+    group root
+
+on boot
+    chmod 0755 /system/bin/twrp-log-saver.sh
+    start twrp-log-saver
+
+# ---------------------------------------------------------------------------
+# fastbootd：从 adb 切过来时 sys.usb.ffs.ready 还是 adbd 留下的 1，
+# TWRP init.rc 的绑定块（config=fastboot && ffs.ready=1）会立刻执行，
+# 而这时 fastbootd 还没打开 /dev/usb-ffs/fastboot/ep0 -> write UDC 失败(EINVAL)，
+# 之后 fastbootd 再把 ffs.ready 置 1 也不是属性变化，绑定块不会重跑 -> 电脑看不到设备。
+# 所以进 fastboot 时先解绑、清 ffs.ready，等 fastbootd 自己置 1 再绑。
+# （这段原来在 init.recovery.usb.rc 里，随 5bc6212 删 usb.rc 一起丢了）
+# ---------------------------------------------------------------------------
+on property:sys.usb.config=fastboot && property:sys.usb.configfs=1
+    stop adbd
+    write /config/usb_gadget/g1/UDC "none"
+    rm /config/usb_gadget/g1/configs/b.1/f1
+    rm /config/usb_gadget/g1/configs/b.1/f2
+    setprop sys.usb.ffs.ready 0
+    start fastbootd
+
+on property:init.svc.adbd=stopped
+    setprop sys.usb.ffs.ready 0
+
+on property:sys.usb.ffs.ready=1 && property:sys.usb.config=fastboot && property:sys.usb.configfs=1
+    write /config/usb_gadget/g1/UDC "none"
+    rm /config/usb_gadget/g1/configs/b.1/f1
+    rm /config/usb_gadget/g1/configs/b.1/f2
+    write /config/usb_gadget/g1/idProduct 0x4EE0
+    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "fastboot"
+    symlink /config/usb_gadget/g1/functions/ffs.fastboot /config/usb_gadget/g1/configs/b.1/f1
+    write /config/usb_gadget/g1/UDC ${sys.usb.controller}
+    setprop sys.usb.state ${sys.usb.config}

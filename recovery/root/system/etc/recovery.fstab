@@ -1,0 +1,32 @@
+# OPPO Watch X (OWW221) - fs_mgr 格式 fstab
+#
+# 这个文件是 init / fastbootd 用的（安装为 /system/etc/recovery.fstab）。
+# TWRP 自己的挂载表在同一个目录的 twrp.fstab（TWRP 优先读 /etc/twrp.fstab）。
+#
+# 与原厂 recovery.fstab 的差异：
+#   * 去掉不存在的 odm 分区（真机 super 元数据里只有 system/system_ext/vendor/product）
+#   * metadata 用 /dev/block/bootdevice/by-name，和原厂一致
+#   * userdata 是纯 FBE（fileencryption=...+wrappedkey_v0），没有 metadata 加密。
+#     原厂只有 fileencryption=，没有 keydirectory= / metadata_encryption=。
+#     补了 wrappedkey 标志：fs_mgr 只认 flags 列里单写的 wrappedkey 才会把
+#     fs_mgr_flags.wrapped_key 置 1（fileencryption= 里的 +wrappedkey_v0 不会）。
+#     不要加后两项，否则会误走 MetadataCrypt 分支并报
+#     “Unable to decrypt metadata encryption”。
+
+#<src>                                                  <mnt_point>     <type>  <mnt_flags>                                                     <fs_mgr_flags>
+system                                                  /system         ext4    ro,barrier=1,discard                                            wait,logical,first_stage_mount
+system_ext                                              /system_ext     ext4    ro,barrier=1,discard                                            wait,logical,first_stage_mount
+vendor                                                  /vendor         ext4    ro,barrier=1,discard                                            wait,logical,first_stage_mount
+product                                                 /product        ext4    ro,barrier=1,discard                                            wait,logical,first_stage_mount
+# 注意：OWW221 原厂 fstab 里还有一个 odm（wait,avb,logical,first_stage_mount）。
+# 源树（OWW231）判断 super 里不存在 odm 所以删了；本树沿用。
+# 若 lpdump 显示 super 里确有 odm，在这里补一行：
+#odm                                                     /odm            ext4    ro,barrier=1,discard                                            wait,logical,first_stage_mount
+/dev/block/bootdevice/by-name/cache                     /cache          ext4    nosuid,noatime,nodev,barrier=1                                   wait,check
+/dev/block/bootdevice/by-name/metadata                  /metadata       ext4    noatime,nosuid,nodev,discard                                     wait,check,formattable
+/dev/block/bootdevice/by-name/userdata                  /data           f2fs    noatime,nosuid,nodev,discard,reserve_root=32768,resgid=1065,fsync_mode=nobarrier,inlinecrypt,latemount,wait,check,formattable,quota,reservedsize=128M,keydirectory=/data/unencrypted/key,fileencryption=aes-256-xts:aes-256-cts:v2+emmc_optimized+wrappedkey_v0,wrappedkey
+# 实机确认存在 /dev/block/by-name/persist（原厂 recovery.fstab 未写，vendor fstab 有）；已启用
+/dev/block/bootdevice/by-name/persist                  /mnt/vendor/persist ext4 noatime,nosuid,nodev,barrier=1   wait
+/dev/block/bootdevice/by-name/misc                      /misc           emmc    defaults                                                        defaults
+/dev/block/bootdevice/by-name/boot                      /boot           emmc    defaults                                                        defaults
+/dev/block/bootdevice/by-name/recovery                  /recovery       emmc    defaults                                                        defaults

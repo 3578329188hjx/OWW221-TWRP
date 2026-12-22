@@ -1,0 +1,65 @@
+# OWW221 recovery.img 解析结果（实测，非引用）
+# 源文件：本机 /dev/block/by-name/recovery
+# 大小 67,108,864 B (64 MiB)
+# sha256 ccd40ba33b2ce8a99df191bd6649d3e969987f42b6337dc6dd0b24f844ceacef
+
+magic                   ANDROID!
+header_version          2（header_size = 1660，但字段布局是 OPPO 变体，见下）
+page_size               4096
+kernel_size             14209776
+kernel_addr             0x00008000
+ramdisk_size            11755849
+ramdisk_addr            0x01000000
+second_size             0
+tags_addr               0x00000100
+dtb_size                257441
+dtb_addr                0x01f00000
+recovery_dtbo_size      302683
+recovery_dtbo_offset    25976832
+os_version              11.0.0
+os_patch_level          2024-03
+name                    （空）
+尾部                    AVB footer（"AVBf"）
+
+# ★ 头部布局是 OPPO 变体，不是 AOSP 的 boot_img_hdr_v2
+#
+#   偏移 1632  u32  recovery_dtbo_size   = 302683
+#   偏移 1636  u32  recovery_dtbo_offset = 25976832
+#   偏移 1640  u32  0
+#   偏移 1644  u32  header_size          = 1660
+#   偏移 1648  u32  dtb_size             = 257441
+#   偏移 1652  u64  dtb_addr             = 0x01f00000
+#
+#   AOSP 的 v2 是 1632/1640 两个 u64 + 1648 header_size + 1652 dtb_size + 1656 dtb_addr。
+#   按 AOSP 布局去读，recovery_dtbo_size 会变成 size|offset<<32 的垃圾值，
+#   dtb_size 会读到 0x01f00000。magiskboot unpack 也可能因此把 dtb 读错。
+
+# 各段实际落点（按 page 对齐推算，已用魔数验证）
+kernel        @ 4096          magic@0x24 = 0x016f2818 (ARM zImage)
+ramdisk       @ 14217216      gzip + newc cpio
+recovery_dtbo @ 25976832      magic 0xd7b7ab1e (Android DTBO image)
+dtb           @ 26279936      magic 0xd00dfeed
+# ★ DTB 在 recovery_dtbo 之后，不是紧接 ramdisk
+
+# 提取结果（与源仓库 OWW231 树比对）
+zImage      14209776 B  md5 33c8bab3c3b401562e17e55f14401fb4   ← 本树已采用
+dtb.img       257441 B  md5 f0d434a1c4c1bb023afe0176fe103bb7   ← 与 OWW231 逐字节相同
+dtbo.img      302683 B  md5 330500763839477e526efded30f707a1   ← 与 OWW231 逐字节相同
+
+# ramdisk
+解压后 19671296 B，newc cpio，616 个节点 / 383 个文件
+system-as-root 布局
+system/bin/adbd  1261696 B（原厂 recovery 自带 adbd）
+system/etc/recovery.fstab  见 docs/03
+
+# cmdline（boot 与 recovery 一致）
+console=ttyMSM0,115200n8 earlycon=msm_geni_serial,0x4a98000 androidboot.hardware=qcom
+androidboot.console=ttyMSM0 androidboot.memcg=1 lpm_levels.sleep_disabled=1
+video=vfb:640x400,bpp=32,memsize=3072000 msm_rtb.filter=0x237 service_locator.enable=1
+swiotlb=2048 vmalloc=300M loop.max_part=7 iptable_raw.raw_before_defrag=1
+ip6table_raw.raw_before_defrag=1 cgroup.memory=nokmem,nosocket buildvariant=user
+
+# 与 OWW231 的关系
+两台机 boot 头参数、cmdline、dtb、dtbo、原厂 recovery.fstab 全部一致；
+唯一不同的是 kernel zImage（14,209,776 vs 14,212,272，差 2496 B）与机型属性。
+→ 同平台同板，所以设备树可以直接搬，只换 zImage + 属性 + 屏幕形状。

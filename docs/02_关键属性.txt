@@ -1,0 +1,48 @@
+# OWW221 关键属性（取自本机 recovery.img ramdisk 的 build_default.prop / default.prop）
+
+build_default.prop  ro.product.device=OWW221
+build_default.prop  ro.product.name=OWW221
+build_default.prop  ro.product.model=OWW221
+build_default.prop  ro.product.brand=OPPO
+build_default.prop  ro.product.manufacturer=OPPO
+build_default.prop  ro.product.hardware=XH907
+build_default.prop  ro.separate.soft=22907
+build_default.prop  ro.bootloader=OWW221-OWW221_11_A.291_261009
+build_default.prop  ro.build.fingerprint=OPPO/OWW221/OWW221:11/RKQ1.220916.001.11_A.291.261009204239/01:user/release-keys
+build_default.prop  ro.build.display.id=OWW221_11_A.291
+build_default.prop  ro.build.display.full_id=OWW221_11_A.291_261009
+build_default.prop  ro.build.version.ota=OWW221_11.A.291_2910_202610092015
+build_default.prop  ro.build.id=RKQ1.220916.001.11_A.291.261009204239
+build_default.prop  ro.build.date=Fri Oct  9 20:42:39 CST 2026
+build_default.prop  ro.vendor.build.policy=systemVersion=V7.1&firmwareVersion=A280
+build_default.prop  ro.build.version.opporom=V7.1
+build_default.prop  ro.oppo.market.name=OPPO Watch
+build_default.prop  ro.oppo.regionmark=CN
+build_default.prop  ro.oplus.mcutype=bes
+build_default.prop  ro.oem_unlock_supported=1        ← 宣称支持，但 BL 仍 locked、fastboot flash 被拒
+build_default.prop  persist.sys.allcommode.default=diag,serial_cdev,rmnet,dpl,adb
+
+default.prop        ro.board.platform=monaco
+default.prop        ro.hardware=qcom（ro.boot.hardware）
+default.prop        ro.sf.lcd_density=320
+default.prop        ro.build.version.release=11
+default.prop        ro.build.version.sdk=30
+default.prop        ro.build.version.security_patch=2024-03-05
+default.prop        ro.boot.dynamic_partitions=true
+default.prop        ro.crypto.volume.filenames_mode=aes-256-cts
+default.prop        ro.crypto.volume.metadata.method=dm-default-key
+default.prop        ro.crypto.set_dun=true
+default.prop        ro.minui.pixel_format=RGBX_8888
+default.prop        ro.bionic.cpu_variant=cortex-a73
+default.prop        dalvik.vm.isa.arm.variant=cortex-a73
+default.prop        ro.zygote=zygote32
+default.prop        ro.product.cpu.abilist=armeabi-v7a,armeabi
+default.prop        ro.product.cpu.abilist64=（空，纯 32 位）
+
+# 屏幕：1.91" LTPO AMOLED，378×496，326ppi，方形
+# ★ OWW221 的属性里没有 ro.oplus.wear.screen.round
+#   （OWW231 有这一项 = true，是圆屏）→ 本树 TW_ROUND_SCREEN := false
+#
+# 注：ro.crypto.volume.metadata.method=dm-default-key 看着像有 metadata 加密，
+# 但原厂 fstab 的 /data 没有 metadata_encryption= / keydirectory=，
+# 这一条是给可采纳存储卷用的，不是 /data。别据此给 /data 加 metadata 解密。
